@@ -1,0 +1,35 @@
+# Repeatable pseudorandom numbers from PCG32, which is PCG-XSH-RR with 64 bits
+# of state.
+
+export {Pcg32}
+
+# A generator. Each draw returns the generator to draw from next. To draw from
+# the old one again repeats the draw.
+Pcg32 : U64.(
+  # Creates the generator that always makes the same draws from this seed.
+  seed : U64 -> Pcg32
+  # PCG starts from zero, steps, adds the seed and steps again. A step from
+  # zero gives the increment, so one step remains.
+  seed(value) ->
+    Pcg32((value + 0x14057b7ef767814f) * 0x5851f42d4c957f2d + 0x14057b7ef767814f)
+
+  # Draws a number, each as likely as any other.
+  next : Pcg32 -> (U32, Pcg32)
+  next(Pcg32(state)) -> (
+    xorshifted = ((state >> 18) ^ state) >> 27
+    rotation = (state >> 59).to_nat()
+    value = U32.wrap(xorshifted).rotate_right(rotation)
+    (value, Pcg32(state * 0x5851f42d4c957f2d + 0x14057b7ef767814f))
+  )
+)
+
+draws : (Pcg32, Nat) -> List(U32)
+draws(_, 0) -> []
+draws(state, count) -> (
+  (value, after) = state.next()
+  draws(after, count - 1).prepend(value)
+)
+
+# PCG's own code draws the same numbers from this seed.
+expect draws(Pcg32.seed(42), 6)
+  == [0xc2f57bd6, 0x6b07c4a9, 0x72b7b29b, 0x44215383, 0xf5af5ead, 0x68beb632]

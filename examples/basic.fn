@@ -1,0 +1,34 @@
+# Tests two laws that hold and one that does not, on a generator of its own.
+
+package {uses: {proptest: "../src/proptest"}}
+
+import proptest {check, Source}
+
+# Joins the words with commas, and does not escape a comma inside one.
+joined : List(Str) -> Str
+joined(words) -> words.join(",")
+
+# Draws a price in cents and a quantity.
+order : Source -> ({cents: Nat, quantity: Nat}, Source)
+order(source) -> (
+  (cents, after_cents) = source.nat(100000)
+  (quantity, next) = after_cents.nat(20)
+  ({cents, quantity}, next)
+)
+
+# Reversing a list twice returns the original.
+expect check(.list(20, .nat(100)), |xs| xs.reverse().reverse() == xs).passed()
+
+expect check(order, |{cents, quantity}|
+  cents * quantity == List.repeat(cents, quantity).sum()
+).passed()
+
+# Splitting does not undo joining. The simplest words that show it are none,
+# since splitting the empty text gives one empty word.
+expect check(.list(5, .str(8)), |words| joined(words).split(",") == words)
+  .simplest() == Ok([])
+
+# With at least one word, it is a word that has a comma.
+expect check(.pair(.str(8), .list(5, .str(8))), |(first, others)|
+  joined([first, *others]).split(",") == [first, *others]
+).simplest() == Ok((",", []))
