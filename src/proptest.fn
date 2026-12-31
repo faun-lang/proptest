@@ -1,0 +1,105 @@
+# Property-based testing. State a law that holds for every input, and check it
+# against many generated ones. An input that breaks the law is replaced by the
+# simplest one found that also breaks it.
+#
+# ```faun
+# import proptest {check}
+#
+# expect check(.list(20, .nat(100)), |xs| xs.reverse().reverse() == xs).passed()
+# ```
+
+package {}
+
+import pcg32 {Pcg32}
+import source {Source, fresh, recorded, is_rejected}
+import shrink {shrink}
+
+export {check, check_with, defaults, examples, Verdict.*, Source}
+
+# The outcome of checking a law.
+#
+# `Falsified` has the simplest input found that breaks the law. `GaveUp` has the
+# number of inputs that the law held for, before too many others had been
+# rejected.
+Verdict(a) : [Passed, Falsified(a), GaveUp(Nat)].(
+  # Returns whether the law held for every input. In an `expect`, a failure
+  # shows the whole verdict, such as `Falsified([0, 1])`.
+  passed : Verdict(a) -> Bool
+  passed(verdict) -> verdict is (
+    Passed then True
+    Falsified(_) | GaveUp(_) then False
+  )
+  expect check(.nat(1000), |n| n + 1 > n).passed()
+  expect !check(.nat(1000), |n| n <= 100).passed()
+
+  # Returns the simplest input found that breaks the law, or `Error(Missing)`
+  # if none was.
+  simplest : Verdict(a) -> Result(a, [Missing])
+  simplest(verdict) -> verdict is (
+    Falsified(value) then Ok(value)
+    Passed | GaveUp(_) then Error(Missing)
+  )
+  expect check(.nat(1000), |n| n <= 100).simplest() == Ok(101)
+  expect check(.nat(1000), |n| n <= 1000).simplest() == Error(Missing)
+
+  equals : (Verdict(a), Verdict(a)) -> Bool where Equatable(a)
+  inspect : Verdict(a) -> Str where Printable(a)
+)
+
+# The settings that `check` uses: 100 inputs, from the seed 0.
+defaults : {inputs: Nat, seed: U64}
+defaults = {inputs: 100, seed: 0}
+
+# Checks a law against 100 inputs from the generator. Each run draws the same
+# inputs.
+#
+# A generator is a function that draws a value from a `Source`.
+check : (Source -> (a, Source), a -> Bool) -> Verdict(a)
+check(draw, law) -> check_with(defaults, draw, law)
+expect check(.list(20, .nat(100)), |xs| xs.reverse().reverse() == xs).passed()
+expect check(.list(20, .nat(100)), |xs| xs.reverse() == xs).simplest() == Ok([0, 1])
+
+# Checks a law with other settings than `check`. Another seed draws other
+# inputs.
+#
+# It gives up once it has rejected ten times as many inputs as it was to check.
+check_with : ({inputs: Nat, seed: U64}, Source -> (a, Source), a -> Bool) -> Verdict(a)
+check_with({inputs, seed}, draw, law) ->
+  trials(Pcg32.seed(seed), 0, inputs, inputs * 10, draw, law)
+expect check_with({inputs: 1000, *defaults}, .u8(), |n| n < 255).simplest() == Ok(255)
+
+# Returns the first inputs that a generator draws, to see what it covers.
+# Inputs that it rejects are left out.
+examples : (Source -> (a, Source), Nat) -> List(a)
+examples(draw, count) -> sampled(Pcg32.seed(defaults.seed), count, count * 10, draw, [])
+expect examples(.nat(5), 20).all(|n| n <= 5)
+
+# Each input has a generator of its own, seeded by the one before it, so what
+# one input draws does not shift the next.
+split : Pcg32 -> (Pcg32, Pcg32)
+split(state) -> (
+  (high, after_high) = state.next()
+  (low, after) = after_high.next()
+  (Pcg32.seed((U64.of_u32(high) << 32) | U64.of_u32(low)), after)
+)
+
+trials :
+  (Pcg32, Nat, Nat, Nat, Source -> (a, Source), a -> Bool) -> Verdict(a)
+trials(_, _, 0, _, _, _) -> Passed
+trials(state, held, left, rejections, draw, law) -> (
+  (own, next) = split(state)
+  (value, source) = draw(fresh(own))
+  if is_rejected(source) & rejections <= 1 then GaveUp(held)
+  if is_rejected(source) then trials(next, held, left, rejections - 1, draw, law)
+  if law(value) then trials(next, held + 1, left - 1, rejections, draw, law)
+  else Falsified(shrink(recorded(source), value, draw, law))
+)
+
+sampled : (Pcg32, Nat, Nat, Source -> (a, Source), List(a)) -> List(a)
+sampled(_, left, tries, _, drawn) if left == 0 | tries == 0 then drawn
+sampled(state, left, tries, draw, drawn) -> (
+  (own, next) = split(state)
+  (value, source) = draw(fresh(own))
+  if is_rejected(source) then sampled(next, left, tries - 1, draw, drawn)
+  else sampled(next, left - 1, tries - 1, draw, drawn.append(value))
+)
